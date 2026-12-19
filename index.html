@@ -518,6 +518,29 @@
                 background: rgba(214, 69, 69, 0.12);
             }
 
+            /* ===== 长按拖动排序 ===== */
+            body.is-dragging {
+                user-select: none;
+                -webkit-user-select: none;
+                cursor: grabbing;
+            }
+
+            body.is-dragging .card {
+                cursor: grabbing;
+            }
+
+            body.is-dragging .card-link {
+                pointer-events: none;
+            }
+
+            .card.dragging {
+                opacity: 0.55;
+                transform: scale(1.02);
+                border: 1px dashed var(--brand);
+                box-shadow: var(--shadow);
+                z-index: 2;
+            }
+
             mark {
                 background: var(--mark);
                 color: inherit;
@@ -838,7 +861,7 @@
 
             <footer>
                 <a href="https://yun.vivo.com.cn/welcome" target="_blank" rel="noopener">vivo云服务</a>
-                <span> · 收藏与自定义工具保存在浏览器本地，导出后可跨设备迁移</span>
+                <span> · 收藏与自定义工具保存在浏览器本地，长按卡片可拖动排序，导出后可跨设备迁移</span>
             </footer>
         </div>
 
@@ -957,7 +980,8 @@
                 favs: 'ainav.favs.v1',
                 clicks: 'ainav.clicks.v1',
                 theme: 'ainav.theme.v1',
-                removed: 'ainav.removed.v1'
+                removed: 'ainav.removed.v1',
+                order: 'ainav.order.v1'
             };
 
             const state = {
@@ -965,6 +989,7 @@
                 favs: new Set(),
                 clicks: {},
                 removed: new Set(),
+                order: [],
                 q: '',
                 cat: '全部',
                 tag: '',
@@ -997,6 +1022,8 @@
                 state.clicks = clicks && typeof clicks === 'object' ? clicks : {};
                 const removed = readJSON(LS.removed, []);
                 state.removed = new Set(Array.isArray(removed) ? removed : []);
+                const order = readJSON(LS.order, []);
+                state.order = Array.isArray(order) ? order.filter((id) => typeof id === 'string') : [];
                 applyTheme(localStorage.getItem(LS.theme) || 'light');
 
                 // 工具被移出后，清掉失效的收藏记录，避免统计虚高
@@ -1027,8 +1054,34 @@
                 localStorage.setItem(LS.removed, JSON.stringify([...state.removed]));
             }
 
+            function saveOrder() {
+                localStorage.setItem(LS.order, JSON.stringify(state.order));
+            }
+
+            // 按自定义顺序排列：state.order 里有的排前面，新出现（新增 / 导入 / 恢复）的工具追加到末尾
             function allTools() {
-                return DEFAULT_TOOLS.filter((t) => !state.removed.has(t.id)).concat(state.custom);
+                const all = DEFAULT_TOOLS.filter((t) => !state.removed.has(t.id)).concat(state.custom);
+                if (!state.order.length) return all;
+                const map = new Map(all.map((t) => [t.id, t]));
+                const list = [];
+                state.order.forEach((id) => {
+                    const t = map.get(id);
+                    if (t) {
+                        list.push(t);
+                        map.delete(id);
+                    }
+                });
+                map.forEach((t) => list.push(t));
+                return list;
+            }
+
+            function saveOrderFromDom() {
+                const domIds = [...grid.querySelectorAll('.card')].map((el) => el.dataset.id);
+                const visible = new Set(domIds);
+                let i = 0;
+                // 只重排当前可见的卡片，筛选 / 搜索中被隐藏的卡片保持原位
+                state.order = allTools().map((t) => (visible.has(t.id) ? domIds[i++] : t.id));
+                saveOrder();
             }
 
             function isValidTool(t) {
@@ -1154,7 +1207,7 @@
                     .join('');
                 return (
                     '<article class="card' + (isFav ? ' is-fav' : '') + '" data-id="' + escapeHtml(t.id) + '">' +
-                    '<a class="card-link" href="' + escapeHtml(t.url) + '" target="_blank" rel="noopener noreferrer">' +
+                    '<a class="card-link" href="' + escapeHtml(t.url) + '" target="_blank" rel="noopener noreferrer" draggable="false">' +
                     '<div class="card-header">' +
                     '<div class="card-icon" style="background:' + escapeHtml(t.color || '#3a7bd5') + '">' + escapeHtml(t.icon || t.name.slice(0, 1)) + '</div>' +
                     '<div><div class="card-name">' + highlight(t.name) + (isFav ? '<span class="star">★</span>' : '') + '</div>' +
@@ -1254,6 +1307,159 @@
                     toast('已删除「' + tool.name + '」');
                 }
             });
+
+            /* ================= 长按拖动排序 ================= */
+            const LONG_PRESS_MS = 420;
+            const DRAG_EDGE = 80;
+            let press = null;
+            let pressTimer = null;
+            let drag = null;
+            let blockClick = false;
+            let blockClickTimer = null;
+
+            // 拖动刚结束时拦截随之而来的 click，避免误开链接
+            grid.addEventListener(
+                'click',
+                (e) => {
+                    if (!blockClick) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                },
+                true
+            );
+
+            grid.addEventListener('pointerdown', (e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                if (e.target.closest('.act')) return;
+                const card = e.target.closest('.card');
+                if (!card) return;
+                clearPress();
+                press = { card, pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+                pressTimer = setTimeout(() => {
+                    pressTimer = null;
+                    if (!press) return;
+                    if (state.sort !== 'default') {
+                        press = null;
+                        toast('请先切换为「默认排序」再拖动调整顺序');
+                        return;
+                    }
+                    startDrag();
+                }, LONG_PRESS_MS);
+            });
+
+            grid.addEventListener('pointermove', (e) => {
+                if (!press || e.pointerId !== press.pointerId) return;
+                if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) clearPress();
+            });
+
+            grid.addEventListener('pointerup', clearPress);
+            grid.addEventListener('pointercancel', clearPress);
+            grid.addEventListener('wheel', clearPress, { passive: true });
+            window.addEventListener('blur', () => {
+                if (drag) endDrag();
+            });
+
+            function clearPress() {
+                clearTimeout(pressTimer);
+                pressTimer = null;
+                press = null;
+            }
+
+            function startDrag() {
+                const p = press;
+                press = null;
+                clearTimeout(blockClickTimer);
+                drag = { card: p.card, pointerId: p.pointerId, x: p.x, y: p.y, scrollDir: 0 };
+                blockClick = true;
+                p.card.classList.add('dragging');
+                document.body.classList.add('is-dragging');
+                const sel = window.getSelection && window.getSelection();
+                if (sel && sel.removeAllRanges) sel.removeAllRanges();
+                if (navigator.vibrate) {
+                    try {
+                        navigator.vibrate(12);
+                    } catch (err) {}
+                }
+                window.addEventListener('pointermove', onDragMove);
+                window.addEventListener('pointerup', onDragEnd);
+                window.addEventListener('pointercancel', onDragEnd);
+                document.addEventListener('contextmenu', preventDefault, true);
+                requestAnimationFrame(dragTick);
+            }
+
+            function onDragMove(e) {
+                if (!drag || e.pointerId !== drag.pointerId) return;
+                e.preventDefault();
+                drag.x = e.clientX;
+                drag.y = e.clientY;
+                drag.scrollDir = e.clientY < DRAG_EDGE ? -1 : e.clientY > window.innerHeight - DRAG_EDGE ? 1 : 0;
+                reorderAt(drag.x, drag.y);
+            }
+
+            function onDragEnd(e) {
+                if (!drag || e.pointerId !== drag.pointerId) return;
+                endDrag();
+            }
+
+            function endDrag() {
+                if (!drag) return;
+                const card = drag.card;
+                drag = null;
+                window.removeEventListener('pointermove', onDragMove);
+                window.removeEventListener('pointerup', onDragEnd);
+                window.removeEventListener('pointercancel', onDragEnd);
+                document.removeEventListener('contextmenu', preventDefault, true);
+                card.classList.remove('dragging');
+                document.body.classList.remove('is-dragging');
+                saveOrderFromDom();
+                blockClickTimer = setTimeout(() => {
+                    blockClick = false;
+                }, 350);
+            }
+
+            function reorderAt(x, y) {
+                const cards = [...grid.querySelectorAll('.card')].filter((c) => c !== drag.card);
+                if (!cards.length) return;
+                let best = null;
+                let bestDist = Infinity;
+                cards.forEach((c) => {
+                    const r = c.getBoundingClientRect();
+                    const cx = r.left + r.width / 2;
+                    const cy = r.top + r.height / 2;
+                    const d = Math.hypot(x - cx, y - cy);
+                    if (d < bestDist) {
+                        bestDist = d;
+                        best = { c, r, cx, cy };
+                    }
+                });
+                // 同一行按左右判断前后，跨行按上下判断
+                const sameRow = Math.abs(y - best.cy) < best.r.height / 2;
+                const before = sameRow ? x < best.cx : y < best.cy;
+                const ref = before ? best.c : best.c.nextSibling;
+                if (ref === drag.card || drag.card.nextSibling === ref) return;
+                grid.insertBefore(drag.card, ref);
+            }
+
+            function dragTick() {
+                if (!drag) return;
+                if (drag.scrollDir) {
+                    window.scrollBy(0, drag.scrollDir * 14);
+                    reorderAt(drag.x, drag.y);
+                }
+                requestAnimationFrame(dragTick);
+            }
+
+            function preventDefault(e) {
+                e.preventDefault();
+            }
+
+            document.addEventListener(
+                'touchmove',
+                (e) => {
+                    if (drag) e.preventDefault();
+                },
+                { passive: false }
+            );
 
             function copyText(text) {
                 if (navigator.clipboard && window.isSecureContext) {
@@ -1440,12 +1646,13 @@
             $('exportBtn').addEventListener('click', () => {
                 const payload = {
                     app: 'ai-tool-nav',
-                    version: 3,
+                    version: 4,
                     exportedAt: new Date().toISOString(),
                     custom: state.custom,
                     favs: [...state.favs],
                     clicks: state.clicks,
-                    removed: [...state.removed]
+                    removed: [...state.removed],
+                    order: [...state.order]
                 };
                 const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
                 const a = document.createElement('a');
@@ -1491,6 +1698,10 @@
                         });
                         if (Array.isArray(data.favs)) data.favs.forEach((id) => state.favs.add(String(id)));
                         if (Array.isArray(data.removed)) data.removed.forEach((id) => state.removed.add(String(id)));
+                        if (Array.isArray(data.order)) {
+                            const seen = new Set(data.order.map(String));
+                            state.order = data.order.map(String).concat(state.order.filter((id) => !seen.has(id)));
+                        }
                         if (data.clicks && typeof data.clicks === 'object') {
                             Object.keys(data.clicks).forEach((k) => {
                                 state.clicks[k] = (Number(state.clicks[k]) || 0) + (Number(data.clicks[k]) || 0);
@@ -1500,6 +1711,7 @@
                         saveFavs();
                         saveClicks();
                         saveRemoved();
+                        saveOrder();
                         render();
                         toast(added ? '导入完成，新增 ' + added + ' 个工具' : '没有可导入的新工具');
                     } catch (err) {
@@ -1538,15 +1750,17 @@
             });
 
             $('resetBtn').addEventListener('click', () => {
-                if (!confirm('重置全部数据：自定义工具、收藏和点击统计都会清空，确定吗？')) return;
+                if (!confirm('重置全部数据：自定义工具、收藏、排序和点击统计都会清空，确定吗？')) return;
                 state.custom = [];
                 state.favs = new Set();
                 state.clicks = {};
                 state.removed = new Set();
+                state.order = [];
                 saveCustom();
                 saveFavs();
                 saveClicks();
                 saveRemoved();
+                saveOrder();
                 state.q = '';
                 state.cat = '全部';
                 state.tag = '';
