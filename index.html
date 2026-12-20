@@ -841,11 +841,6 @@
                         <input id="search" type="search" placeholder="搜索名称、描述、分类或标签（按 / 聚焦）" autocomplete="off" aria-label="搜索工具" />
                         <button class="clear-btn" id="clearSearch" hidden title="清空">✕</button>
                     </div>
-                    <select class="select" id="sortSel" aria-label="排序方式">
-                        <option value="default">默认排序</option>
-                        <option value="clicks">常用优先</option>
-                        <option value="name">名称排序</option>
-                    </select>
                 </div>
                 <div class="chips" id="catChips"></div>
             </header>
@@ -1531,11 +1526,6 @@
                 $('clearSearch').hidden = true;
                 searchInput.focus();
                 render();
-            });
-
-            $('sortSel').addEventListener('change', (e) => {
-                state.sort = e.target.value;
-                renderGrid();
             });
 
             $('themeBtn').addEventListener('click', () => {
